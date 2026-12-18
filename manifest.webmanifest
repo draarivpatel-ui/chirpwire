@@ -1,0 +1,11 @@
+{
+  "name": "ChirpWire Acoustic Data Studio",
+  "short_name": "ChirpWire",
+  "description": "Zero-dependency offline acoustic data-over-sound modem studio",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#050913",
+  "theme_color": "#07111f",
+  "icons": []
+}

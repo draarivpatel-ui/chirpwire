@@ -1,0 +1,20 @@
+{
+  "name": "chirpwire",
+  "version": "1.0.0",
+  "description": "Zero-dependency acoustic data-over-sound FSK modem with Reed-Solomon FEC and an offline web studio",
+  "type": "commonjs",
+  "main": "src/chirpwire_engine.js",
+  "bin": {
+    "chirpwire": "bin/chirpwire.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/chirpwire.test.mjs",
+    "check": "node --check src/chirpwire_engine.js && node --check src/app.js && node --check bin/chirpwire.mjs && node --check sw.js"
+  },
+  "dependencies": {},
+  "devDependencies": {},
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

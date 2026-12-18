@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07111f">
+  <title>ChirpWire — Acoustic Data-over-Sound Studio</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">Code Olympics Winter Championship 2026 · Freestyle</p>
+        <h1>ChirpWire</h1>
+        <p class="tagline">A real zero-dependency acoustic modem: UTF-8 bytes in, resilient sound out, Reed-Solomon-repaired bytes back.</p>
+      </div>
+      <div class="hero-card" aria-label="modem statistics">
+        <span>44.1 kHz PCM</span>
+        <strong>4/8-FSK</strong>
+        <span>GF(256) RS + CRC-32</span>
+      </div>
+    </header>
+
+    <section class="grid two">
+      <article class="panel transmit">
+        <div class="panel-title">
+          <span class="lamp"></span>
+          <h2>Transmit Panel</h2>
+        </div>
+        <label for="message">Payload message</label>
+        <textarea id="message" rows="6" spellcheck="false">Hello Code Olympics 2026! {"freestyle":"acoustic-data","winter":true}</textarea>
+
+        <div class="controls three">
+          <label>Acoustic band
+            <select id="band">
+              <option value="audible">Audible Retro Modem (1200–3200 Hz)</option>
+              <option value="ultrasonic">High-Pitch Near-Ultrasonic (14500–17500 Hz)</option>
+            </select>
+          </label>
+          <label>FEC parity
+            <select id="ecc">
+              <option value="8">8 parity bytes · t=4</option>
+              <option value="16" selected>16 parity bytes · t=8</option>
+              <option value="32">32 parity bytes · t=16</option>
+            </select>
+          </label>
+          <label>FSK order
+            <select id="order">
+              <option value="4" selected>4-FSK · 344.5 bps</option>
+              <option value="8">8-FSK · 516.8 bps</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="button-row">
+          <button id="synthesize" class="primary">Synthesize WAV</button>
+          <button id="play">Play Through Speakers</button>
+          <button id="download">Download WAV</button>
+        </div>
+        <p id="txStatus" class="status">Ready. Nothing leaves this page; every sample is synthesized locally.</p>
+      </article>
+
+      <article class="panel lab">
+        <div class="panel-title">
+          <span class="lamp amber"></span>
+          <h2>Channel Impairment Lab</h2>
+        </div>
+        <div class="preset-row">
+          <label>Preset
+            <select id="preset"></select>
+          </label>
+          <button id="applyPreset">Apply Preset</button>
+        </div>
+        <div class="sliders">
+          <label>AWGN noise <output id="snrOut">clean</output>
+            <input id="snr" type="range" min="-15" max="30" step="1" value="30">
+          </label>
+          <label>Room echo / multipath <output id="echoOut">0.00</output>
+            <input id="echo" type="range" min="0" max="0.8" step="0.01" value="0">
+          </label>
+          <label>Hard microphone clipping <output id="clipOut">off</output>
+            <input id="clip" type="range" min="0" max="1" step="0.01" value="0">
+          </label>
+          <label>Leading silence offset <output id="offsetOut">0 samples</output>
+            <input id="offset" type="range" min="0" max="8000" step="100" value="0">
+          </label>
+        </div>
+        <div class="button-row">
+          <button id="impairDecode" class="primary danger">Impair &amp; Decode</button>
+          <button id="downloadImpaired">Download Impaired WAV</button>
+        </div>
+        <p class="hint">Negative SNR values are deliberately hostile. Watch the Reed-Solomon counter repair byte errors until the jamming limit is reached.</p>
+      </article>
+    </section>
+
+    <section class="grid two lower">
+      <article class="panel receive">
+        <div class="panel-title">
+          <span class="lamp green"></span>
+          <h2>Receive &amp; Telemetry</h2>
+        </div>
+        <div class="file-drop">
+          <input id="wavFile" type="file" accept=".wav,audio/wav">
+          <span>Decode an external ChirpWire WAV file</span>
+        </div>
+        <pre id="telemetry" class="telemetry">No frame decoded yet.</pre>
+        <div id="byteMap" class="byte-map" aria-label="Reed-Solomon repaired byte positions"></div>
+      </article>
+
+      <article class="panel visual">
+        <div class="panel-title">
+          <span class="lamp blue"></span>
+          <h2>Oscilloscope</h2>
+        </div>
+        <canvas id="scope" width="960" height="260"></canvas>
+      </article>
+    </section>
+
+    <section class="grid two lower">
+      <article class="panel visual wide">
+        <div class="panel-title">
+          <span class="lamp violet"></span>
+          <h2>Spectrogram Waterfall</h2>
+        </div>
+        <canvas id="spectrogram" width="960" height="340"></canvas>
+      </article>
+      <article class="panel visual">
+        <div class="panel-title">
+          <span class="lamp red"></span>
+          <h2>Goertzel Tone Energy</h2>
+        </div>
+        <canvas id="energy" width="960" height="340"></canvas>
+      </article>
+    </section>
+
+    <footer>
+      <p>Offline by design. No CDNs, fonts, analytics, network calls, or external assets. Service-worker caching is used when served over a local web server; all core features also work from <code>file://</code>.</p>
+    </footer>
+  </main>
+
+  <script src="src/chirpwire_engine.js"></script>
+  <script src="src/app.js"></script>
+</body>
+</html>

@@ -338,7 +338,7 @@ test('browser studio exposes curated presets and offline shell files', () => {
 test('favicon assets and accessible receive markup regress cleanly', () => {
   const index = readFileSync(join(projectRoot, 'index.html'), 'utf8');
   const head = index.slice(index.indexOf('<head>'), index.indexOf('</head>'));
-  truthy(/<link\s+rel="icon"\s+href="favicon\.ico"\s+sizes="any">/.test(head), 'legacy favicon is linked locally');
+  truthy(/<link\s+rel="icon"\s+href="favicon\.ico"\s+sizes="64x64">/.test(head), 'legacy favicon is linked locally');
   truthy(/<link\s+rel="icon"\s+href="icon\.svg"\s+type="image\/svg\+xml">/.test(head), 'SVG favicon is linked locally');
   truthy(/<link\s+rel="apple-touch-icon"\s+href="icon-192\.png">/.test(head), 'PNG touch icon is linked locally');
 

@@ -6,6 +6,8 @@ ChirpWire is an idea nobody asked for, taken too seriously: a complete acoustic 
 
 It is not a mockup, a visualization of someone else's modem, or a network-dependent demo. The finite-field arithmetic, Reed-Solomon encoder/decoder, CRC-32, waveform synthesizer, WAV parser, frame synchronizer, Goertzel demodulator, deterministic impairment channel, CLI, tests, and offline browser studio are all implemented in this repository with **zero runtime dependencies and zero development dependencies**.
 
+**Live demo:** https://aariv.xyz/chirpwire/
+
 ## Why ChirpWire exists
 
 Sound is a hostile, lossy, strangely beautiful data medium. Speakers resonate, rooms echo, microphones clip, automatic gain control lies, and yet modems once moved the world through far worse channels. ChirpWire exists to make that invisible negotiation tangible: you can type a message, hear it become frequency-shifted chirps, deliberately corrupt the acoustic signal, and watch algebraic error correction repair the damage byte by byte.
@@ -34,13 +36,18 @@ node bin/chirpwire.mjs roundtrip "Secret payload" --snr 8 --echo 0.25 --clip 0.7
 
 The roundtrip command encodes, injects deterministic channel damage, decodes, checks bit-exact equality, and prints CRC, Reed-Solomon correction, tone-margin, bit-rate, and frame-offset telemetry.
 
-Useful variations:
+Useful variations, starting with a small binary file to send:
 
 ```sh
+node -e "require('fs').writeFileSync('payload.bin', Buffer.from([0, 255, 1, 254, 67, 87]))"
 node bin/chirpwire.mjs encode --in payload.bin --out payload.wav --band ultrasonic --ecc 32 --order 8
 node bin/chirpwire.mjs decode payload.wav --band ultrasonic --ecc 32 --order 8 --out recovered.bin
-node bin/chirpwire.mjs roundtrip "binary-safe too" --snr -8 --echo 0.45 --clip 0.45 --offset 4000 --ecc 32
+node bin/chirpwire.mjs roundtrip "binary-safe too" --snr 6 --echo 0.2 --clip 0.5 --offset 4000 --ecc 32 --damage 12
 ```
+
+The last command corrupts 12 transmitted bytes on top of the noise, echo and clipping. It prints `correctedBytes=12` and `bitExact=true` because Reed-Solomon repaired every one of them. `--damage` accepts up to half of `--ecc`, which is the most the code can repair in one block.
+
+`decode` also reads recordings made elsewhere: 16-bit PCM WAV, mono or stereo, at 8 to 192 kHz, including the usual 48 kHz. Flags are checked before any work starts, so a mistyped number, band or option name stops with a clear message and a nonzero exit code.
 
 ## One-command verification
 
@@ -54,7 +61,7 @@ This invokes only the built-in Node test runner:
 node --test tests/chirpwire.test.mjs
 ```
 
-The suite covers GF(256) arithmetic, exact Reed-Solomon recovery at the full correction radius, the canonical CRC-32 vector, RIFF/WAVE structure and PCM behavior, clean audible and near-ultrasonic round trips, sample-accurate frame locking at arbitrary offsets, hostile-channel correction, honest jamming failure, 60 deterministic randomized binary payloads, CLI subprocesses, browser-studio wiring, and strict dependency/external-URL hygiene. It prints an explicit `EXACT_ASSERTION_COUNT` line.
+The suite covers GF(256) arithmetic, exact Reed-Solomon recovery at the full correction radius, the canonical CRC-32 vector, RIFF/WAVE structure and PCM behavior, clean audible and near-ultrasonic round trips, sample-accurate frame locking at arbitrary offsets, decoding of signals synthesized natively at 48, 32, 24 and 16 kHz, hostile-channel correction, exact repair of deliberately damaged bytes, honest jamming failure, 60 deterministic randomized binary payloads, CLI subprocesses and invalid-flag rejection, every CLI command in this README, browser-studio wiring, service-worker cache isolation, and strict dependency/external-URL hygiene. It prints an explicit `EXACT_ASSERTION_COUNT` line.
 
 Syntax verification is also one command:
 
@@ -74,15 +81,31 @@ The studio includes:
 - Reed-Solomon parity strengths of 8, 16, or 32 bytes;
 - live speaker playback through the Web Audio API;
 - exact `.wav` download;
+- a Burst / Symbol Damage control that corrupts an exact number of transmitted bytes;
 - AWGN, echo/multipath, clipping, and leading-silence controls;
 - immediate impaired-waveform decoding;
 - corrected-byte telemetry and a visual repaired-byte map;
 - a high-DPI oscilloscope;
 - a spectrogram waterfall;
 - a Goertzel tone-energy constellation/bar display;
-- six curated channel presets, including a deliberately unrecoverable jamming-limit case.
+- seven curated channel presets, including a deliberately unrecoverable jamming-limit case.
 
 When served rather than opened as a file, `sw.js` caches only local project assets for offline reuse. Core studio operation does not depend on the service worker.
+
+## How ChirpWire compares to ggwave and minimodem
+
+Data over sound is not a new idea, and two open-source projects do it very well.
+
+- **[ggwave](https://github.com/ggerganov/ggwave)** is a C/C++ library with Python, JavaScript and mobile bindings. It sends six tones at once, also uses Reed-Solomon, and runs on phones, browsers and microcontrollers.
+- **[minimodem](https://github.com/kamalmostafa/minimodem)** is a command-line FSK modem that speaks real standards such as Bell 103, Bell 202 and RTTY, live or from audio files.
+
+If you need to move data between real devices today, use one of those. ChirpWire is built to show how such a modem works and how it fails. Its choices follow from that:
+
+- **Plain JavaScript with no dependencies.** One readable engine file runs unchanged in Node and in the browser, with no WebAssembly and no build step.
+- **Visible error correction.** Every decode reports how many bytes Reed-Solomon repaired and exactly where, or names the reason it failed.
+- **An impairment studio.** You can damage a known number of bytes, add noise, echo and clipping, and watch the same signal recover or break. Every run is seeded, so results repeat.
+
+The costs are real. ChirpWire sends one tone at a time, has no live microphone receiver, follows no modem standard, and is not compatible with either project.
 
 ## Signal-processing architecture
 
@@ -110,6 +133,12 @@ Two bands are provided:
 
 - **Audible Retro Modem:** 1200 to 3200 Hz;
 - **High-Pitch Near-Ultrasonic:** 14500 to 17500 Hz.
+
+### Sample-rate conversion
+
+Phones usually record at 48 kHz. A recording at any rate other than 44.1 kHz is converted with a Kaiser-windowed sinc filter before demodulation, and stereo is averaged to mono. Source positions are computed with whole numbers, so timing error does not build up over a long file. Reported frame offsets count 44.1 kHz samples.
+
+A recording must be fast enough to hold the tones. The audible band decodes from 16, 24, 32, 44.1 and 48 kHz files. The near-ultrasonic band reaches 17.5 kHz, so 32 kHz and slower files are refused with `SAMPLE_RATE_TOO_LOW`.
 
 ### Reed-Solomon forward error correction
 
@@ -163,7 +192,7 @@ The same model drives the CLI roundtrip command, the browser lab, and the automa
 
 ## Honest limits
 
-ChirpWire's recovery results are exact for the implemented software-defined channel. They are not a guarantee of arbitrary real-world speaker-to-microphone performance. A physical air gap introduces clock drift, unknown sample-rate conversion, automatic gain control, compressor/limiter behavior, speaker and microphone frequency-response nulls, nonlinear distortion, room reverberation with many reflections, Doppler motion, acoustic interference, and operating-system audio buffering. This implementation is single-clock and waveform-file oriented; it does not yet implement live microphone clock tracking, adaptive equalization, Doppler correction, or continuous streaming resynchronization.
+ChirpWire's recovery results are exact for the implemented software-defined channel. They are not a guarantee of arbitrary real-world speaker-to-microphone performance. A physical air gap introduces clock drift, unknown sample-rate conversion, automatic gain control, compressor/limiter behavior, speaker and microphone frequency-response nulls, nonlinear distortion, room reverberation with many reflections, Doppler motion, acoustic interference, and operating-system audio buffering. This implementation is single-clock and waveform-file oriented; it does not yet implement live microphone clock tracking, adaptive equalization, Doppler correction, or continuous streaming resynchronization. Decoding at 48 kHz and the other rates is verified on signals synthesized at those rates, not on recordings made with a physical microphone.
 
 The near-ultrasonic band is especially hardware-dependent. Many laptop speakers, microphones, noise-suppression pipelines, and Bluetooth audio paths attenuate or aggressively process frequencies above 14 kHz. The audible band is the practical demo band; the ultrasonic band is included as an exploration of marginally perceptible data sound, not as a promise of invisibility.
 

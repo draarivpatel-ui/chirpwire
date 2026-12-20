@@ -11,13 +11,16 @@
   const echo = $('echo');
   const clip = $('clip');
   const offset = $('offset');
+  const damage = $('damage');
   const preset = $('preset');
   const txStatus = $('txStatus');
   const telemetry = $('telemetry');
   const byteMap = $('byteMap');
+  const messageError = $('messageError');
 
   let tx = null;
-  let impairedSamples = null;
+  let txKey = '';
+  let shownSamples = null;
   let lastResult = null;
   let echoDelaySamples = 1312;
 
@@ -42,6 +45,12 @@
     $('echoOut').textContent = Number(echo.value).toFixed(2);
     $('clipOut').textContent = Number(clip.value) <= 0 ? 'off' : Number(clip.value).toFixed(2);
     $('offsetOut').textContent = `${offset.value} samples`;
+    $('damageOut').textContent = `${damage.value} of ${damage.max} repairable bytes`;
+  }
+
+  function syncDamageLimit() {
+    damage.max = String(Number(ecc.value) / 2);
+    updateSliderLabels();
   }
 
   function setStatus(text) {
@@ -52,7 +61,9 @@
     const rect = canvas.getBoundingClientRect();
     const ratio = Math.max(1, window.devicePixelRatio || 1);
     const width = Math.max(320, Math.floor(rect.width * ratio));
-    const height = Math.floor(Number(canvas.getAttribute('height')) * ratio);
+    /* Setting canvas.height rewrites the height attribute, so keep the design height separately. */
+    if (!canvas.dataset.logicalHeight) canvas.dataset.logicalHeight = canvas.getAttribute('height');
+    const height = Math.floor(Number(canvas.dataset.logicalHeight) * ratio);
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
@@ -155,7 +166,7 @@
     }
     ctx.fillStyle = 'rgba(233,244,255,.88)';
     ctx.font = `${Math.max(11, width / 80)}px ui-monospace, monospace`;
-    ctx.fillText(`${bandInfo.minHz}–${bandInfo.maxHz} Hz · preamble chirp and FSK symbols`, 12, 20);
+    ctx.fillText(`${bandInfo.minHz} to ${bandInfo.maxHz} Hz · preamble chirp and FSK symbols`, 12, 20);
   }
 
   function drawEnergy(samples, opts) {
@@ -191,25 +202,60 @@
   }
 
   function renderAll(samples, opts) {
+    shownSamples = samples;
     drawWave(samples);
     drawSpectrogram(samples, opts);
     drawEnergy(samples, opts);
   }
 
+  function messageProblem(payload) {
+    if (!payload.length) return 'Enter a message to transmit.';
+    if (payload.length > engine.MAX_PAYLOAD_BYTES) {
+      return `This message is ${payload.length} bytes. The limit is ${engine.MAX_PAYLOAD_BYTES} bytes.`;
+    }
+    return '';
+  }
+
+  function showMessageProblem(problem) {
+    if (messageError.textContent !== problem) messageError.textContent = problem;
+    messageError.hidden = !problem;
+    message.setAttribute('aria-invalid', String(Boolean(problem)));
+  }
+
+  function currentKey() {
+    return JSON.stringify([message.value, modemOptions()]);
+  }
+
+  /* Returns null, with the reason shown beside the message, when there is nothing valid to send. */
   function synthesize() {
     const payload = engine.utf8Encode(message.value);
-    tx = engine.modulate(payload, modemOptions());
-    impairedSamples = null;
+    const problem = messageProblem(payload);
+    showMessageProblem(problem);
     lastResult = null;
+    byteMap.innerHTML = '';
+    if (problem) {
+      tx = null;
+      setStatus('Nothing was synthesized.');
+      telemetry.textContent = 'No frame decoded yet.';
+      renderAll(null);
+      return null;
+    }
+    tx = engine.modulate(payload, modemOptions());
+    txKey = currentKey();
     renderAll(tx.samples);
     setStatus(`Synthesized ${payload.length} bytes as ${(tx.samples.length / tx.sampleRate).toFixed(2)} seconds of phase-continuous ${tx.order}-FSK at ${tx.bitRateBps.toFixed(1)} bit/s.`);
     telemetry.textContent = 'Clean waveform synthesized. Use Play, Download WAV, or Impair & Decode.';
-    byteMap.innerHTML = '';
     return tx;
   }
 
+  /* The frame for what is in the form right now, re-encoded whenever the message or modem changed. */
   function ensureTx() {
-    return tx || synthesize();
+    return tx && txKey === currentKey() ? tx : synthesize();
+  }
+
+  function impair(current) {
+    const damaged = engine.damageFrame(current, Number(damage.value), 0xC0DE2026);
+    return { samples: engine.impairSignal(damaged.samples, channelOptions()), damagedPositions: damaged.damagedPositions };
   }
 
   async function playSamples(samples) {
@@ -244,16 +290,20 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function renderResult(result, samples, inputText) {
+  function renderResult(result, samples, inputText, damagedPositions) {
     lastResult = result;
     const lines = [];
+    const injected = damagedPositions && damagedPositions.length
+      ? `burst damage injected: ${damagedPositions.length} byte(s) at codeword positions ${damagedPositions.join(', ')}`
+      : '';
     if (result.ok) {
       lines.push('DECODE: SUCCESS');
       lines.push(`payload: ${JSON.stringify(result.text)}`);
       lines.push(`bit-exact versus studio input: ${result.text === inputText}`);
       lines.push(`CRC-32: ${result.crcOk ? 'PASS' : 'FAIL'}`);
-      lines.push(`Reed-Solomon corrected bytes: ${result.correctedBytes}`);
-      lines.push(`corrected codeword positions: ${(result.correctedPositions || []).join(', ') || 'none'}`);
+      if (injected) lines.push(injected);
+      lines.push(`Reed-Solomon repaired bytes: ${result.correctedBytes}`);
+      lines.push(`repaired codeword positions: ${(result.correctedPositions || []).join(', ') || 'none'}`);
       lines.push(`residual-noise SNR estimate: ${result.snrDb.toFixed(2)} dB`);
       lines.push(`tone-margin estimate: ${result.toneMarginDb.toFixed(2)} dB`);
       lines.push(`bit rate: ${result.bitRateBps.toFixed(1)} bit/s`);
@@ -262,6 +312,7 @@
     } else {
       lines.push('DECODE: HONEST FAILURE');
       lines.push(`error: ${result.error}`);
+      if (injected) lines.push(injected);
       lines.push(`frame-start candidate: sample ${result.frameOffsetSamples}`);
       lines.push(`preamble lock score: ${(result.lockScore || 0).toFixed(3)}`);
       if (result.snrDb) lines.push(`tone-margin estimate: ${result.snrDb.toFixed(2)} dB`);
@@ -270,12 +321,12 @@
 
     byteMap.innerHTML = '';
     if (result.ok) {
-      const count = Math.min(96, result.payloadLength + 6 + Number(ecc.value));
+      const count = Math.min(255, result.payloadLength + 6 + result.ecc);
       const bad = new Set((result.correctedPositions || []).filter(p => p < count));
       for (let i = 0; i < count; i++) {
         const cell = document.createElement('span');
         if (bad.has(i)) cell.className = 'bad';
-        cell.title = bad.has(i) ? `corrected byte ${i}` : `byte ${i}`;
+        cell.title = bad.has(i) ? `repaired byte ${i}` : `byte ${i}`;
         byteMap.appendChild(cell);
       }
     }
@@ -284,14 +335,14 @@
 
   function impairAndDecode() {
     const current = ensureTx();
-    const channel = channelOptions();
-    impairedSamples = engine.impairSignal(current.samples, channel);
-    const result = engine.demodulate(impairedSamples, modemOptions());
-    renderResult(result, impairedSamples, message.value);
+    if (!current) return;
+    const { samples, damagedPositions } = impair(current);
+    const result = engine.demodulate(samples, modemOptions());
+    renderResult(result, samples, message.value, damagedPositions);
     if (result.ok) {
       setStatus(result.correctedBytes
         ? `Recovered bit-for-bit after the hostile channel; Reed-Solomon repaired ${result.correctedBytes} corrupted byte(s).`
-        : 'Recovered bit-for-bit. This channel was inside the modem’s raw FSK noise margin, so no byte correction was necessary.');
+        : 'Recovered bit-for-bit. This channel was inside the raw FSK noise margin, so no byte correction was necessary.');
     } else {
       setStatus(`The channel exceeded the correction envelope: ${result.error}. This failure is reported honestly rather than hidden.`);
     }
@@ -317,6 +368,8 @@
     clip.value = p.clip;
     offset.value = p.offset;
     echoDelaySamples = p.echoDelaySamples || 1312;
+    syncDamageLimit();
+    damage.value = p.damage || 0;
     updateSliderLabels();
     synthesize();
     impairAndDecode();
@@ -329,10 +382,14 @@
     reader.onload = () => {
       try {
         const wav = engine.parseWav(new Uint8Array(reader.result));
-        const result = engine.demodulate(wav.samples, { ...modemOptions(), sampleRate: wav.sampleRate });
-        renderResult(result, wav.samples, message.value);
-        setStatus(result.ok ? `Decoded uploaded WAV: ${file.name}` : `Uploaded WAV failed decode: ${result.error}`);
+        const samples = engine.toModemRate(wav.samples, wav.sampleRate, modemOptions());
+        const result = engine.demodulate(samples, modemOptions());
+        renderResult(result, samples, message.value);
+        const source = wav.sampleRate === engine.SAMPLE_RATE ? '' : `, resampled from ${wav.sampleRate} Hz`;
+        setStatus(result.ok ? `Decoded uploaded WAV: ${file.name}${source}` : `Uploaded WAV failed decode: ${result.error}`);
       } catch (error) {
+        byteMap.innerHTML = '';
+        setStatus(`Could not decode ${file.name}.`);
         telemetry.textContent = error.message;
       }
     };
@@ -340,23 +397,30 @@
   }
 
   fillPresets();
-  updateSliderLabels();
+  syncDamageLimit();
   synthesize();
 
   $('synthesize').addEventListener('click', synthesize);
-  $('play').addEventListener('click', () => playSamples(ensureTx().samples));
-  $('download').addEventListener('click', () => downloadSamples(ensureTx().samples, 'chirpwire-frame.wav'));
+  $('play').addEventListener('click', () => {
+    const current = ensureTx();
+    if (current) playSamples(current.samples);
+  });
+  $('download').addEventListener('click', () => {
+    const current = ensureTx();
+    if (current) downloadSamples(current.samples, 'chirpwire-frame.wav');
+  });
   $('impairDecode').addEventListener('click', impairAndDecode);
   $('downloadImpaired').addEventListener('click', () => {
     const current = ensureTx();
-    if (!impairedSamples) impairedSamples = engine.impairSignal(current.samples, channelOptions());
-    downloadSamples(impairedSamples, 'chirpwire-impaired-frame.wav');
+    if (current) downloadSamples(impair(current).samples, 'chirpwire-impaired-frame.wav');
   });
+  message.addEventListener('input', () => showMessageProblem(messageProblem(engine.utf8Encode(message.value))));
   $('applyPreset').addEventListener('click', applyPreset);
   $('wavFile').addEventListener('change', event => decodeUploadedFile(event.target.files[0]));
-  for (const input of [snr, echo, clip, offset]) input.addEventListener('input', updateSliderLabels);
+  for (const input of [snr, echo, clip, offset, damage]) input.addEventListener('input', updateSliderLabels);
+  ecc.addEventListener('change', syncDamageLimit);
   for (const input of [band, ecc, order]) input.addEventListener('change', synthesize);
-  window.addEventListener('resize', () => renderAll(impairedSamples || (tx && tx.samples)));
+  window.addEventListener('resize', () => renderAll(shownSamples));
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});

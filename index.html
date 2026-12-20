@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#07111f">
-  <title>ChirpWire — Acoustic Data-over-Sound Studio</title>
+  <title>ChirpWire: Acoustic Data-over-Sound Studio</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -30,13 +30,14 @@
           <h2>Transmit Panel</h2>
         </div>
         <label for="message">Payload message</label>
-        <textarea id="message" rows="6" spellcheck="false">Hello Code Olympics 2026! {"freestyle":"acoustic-data","winter":true}</textarea>
+        <textarea id="message" rows="6" spellcheck="false" aria-describedby="messageError">Hello Code Olympics 2026! {"freestyle":"acoustic-data","winter":true}</textarea>
+        <p id="messageError" class="field-error" role="alert" hidden></p>
 
         <div class="controls three">
           <label>Acoustic band
             <select id="band">
-              <option value="audible">Audible Retro Modem (1200–3200 Hz)</option>
-              <option value="ultrasonic">High-Pitch Near-Ultrasonic (14500–17500 Hz)</option>
+              <option value="audible">Audible Retro Modem (1200 to 3200 Hz)</option>
+              <option value="ultrasonic">High-Pitch Near-Ultrasonic (14500 to 17500 Hz)</option>
             </select>
           </label>
           <label>FEC parity
@@ -74,6 +75,9 @@
           <button id="applyPreset">Apply Preset</button>
         </div>
         <div class="sliders">
+          <label>Burst / Symbol Damage <output id="damageOut">6 of 8 repairable bytes</output>
+            <input id="damage" type="range" min="0" max="8" step="1" value="6">
+          </label>
           <label>AWGN noise <output id="snrOut">clean</output>
             <input id="snr" type="range" min="-15" max="30" step="1" value="30">
           </label>

@@ -9,6 +9,11 @@
   const SAMPLE_RATE = 44100;
   const SYMBOL_SAMPLES = 256;
   const MAX_PAYLOAD_BYTES = 2048;
+  const MAX_OFFSET_SAMPLES = SAMPLE_RATE * 10;
+  const MAX_ECHO_DELAY_SAMPLES = SAMPLE_RATE;
+  const MIN_INPUT_RATE = 8000;
+  const MAX_INPUT_RATE = 192000;
+  const LENGTH_HEADER_BYTES = 6;
   const BARKER13 = [1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1];
   const BANDS = Object.freeze({
     audible: Object.freeze({ name: 'Audible Retro Modem', minHz: 1200, maxHz: 3200 }),
@@ -319,6 +324,90 @@
     return { samples, sampleRate: fmt.sampleRate, channels: fmt.channels };
   }
 
+  /* ---------- Deterministic sample-rate conversion (Kaiser-windowed sinc, polyphase) ---------- */
+  function besselI0(x) {
+    let sum = 1;
+    let term = 1;
+    for (let k = 1; k < 40; k++) {
+      term *= (x / (2 * k)) * (x / (2 * k));
+      sum += term;
+      if (term < sum * 1e-12) break;
+    }
+    return sum;
+  }
+
+  function gcd(a, b) {
+    while (b) [a, b] = [b, a % b];
+    return a;
+  }
+
+  function assertInputRate(rate) {
+    if (!Number.isInteger(rate) || rate < MIN_INPUT_RATE || rate > MAX_INPUT_RATE) {
+      throw new Error('UNSUPPORTED_SAMPLE_RATE: expected ' + MIN_INPUT_RATE + ' to ' + MAX_INPUT_RATE + ' Hz, got ' + rate);
+    }
+  }
+
+  function resample(samplesInput, fromRate, toRate) {
+    const input = samplesInput instanceof Float32Array ? samplesInput : Float32Array.from(samplesInput);
+    assertInputRate(fromRate);
+    assertInputRate(toRate);
+    if (fromRate === toRate) return input;
+    const divisor = gcd(fromRate, toRate);
+    const up = toRate / divisor;
+    const down = fromRate / divisor;
+    /* Below 1 only when downsampling, so the same filter also removes aliases. */
+    const cutoff = Math.min(1, toRate / fromRate);
+    const half = Math.ceil(24 / cutoff);
+    const beta = 8;
+    const norm = besselI0(beta);
+    const phases = new Array(up);
+
+    function kernel(phase) {
+      const taps = new Float64Array(half * 2);
+      const frac = phase / up;
+      let sum = 0;
+      for (let t = 0; t < taps.length; t++) {
+        const x = t - half + 1 - frac;
+        const edge = x / half;
+        const window = Math.abs(edge) >= 1 ? 0 : besselI0(beta * Math.sqrt(1 - edge * edge)) / norm;
+        const arg = Math.PI * cutoff * x;
+        taps[t] = window * (Math.abs(arg) < 1e-12 ? 1 : Math.sin(arg) / arg);
+        sum += taps[t];
+      }
+      for (let t = 0; t < taps.length; t++) taps[t] /= sum;
+      return taps;
+    }
+
+    const out = new Float32Array(Math.ceil(input.length * up / down));
+    for (let i = 0; i < out.length; i++) {
+      /* Integer source position: no error accumulates over a long recording. */
+      const position = i * down;
+      const phase = position % up;
+      const first = (position - phase) / up - half + 1;
+      const taps = phases[phase] || (phases[phase] = kernel(phase));
+      const lo = Math.max(0, -first);
+      const hi = Math.min(taps.length, input.length - first);
+      let acc = 0;
+      for (let t = lo; t < hi; t++) acc += taps[t] * input[first + t];
+      out[i] = acc;
+    }
+    return out;
+  }
+
+  /* Bring a recording to the modem clock, refusing rates too low to carry the chosen band. */
+  function toModemRate(samples, sampleRate, options) {
+    const rate = sampleRate == null ? SAMPLE_RATE : Number(sampleRate);
+    assertInputRate(rate);
+    if (rate === SAMPLE_RATE) return samples;
+    const cfg = normalizeOptions(options);
+    const highest = Math.max(...frequencyPlan(cfg.band, cfg.order));
+    if (highest > rate * 0.45) {
+      throw new Error('SAMPLE_RATE_TOO_LOW: a ' + rate + ' Hz recording cannot carry the ' + cfg.band +
+        ' band, whose highest tone is ' + Math.round(highest) + ' Hz');
+    }
+    return resample(samples, rate, SAMPLE_RATE);
+  }
+
   /* ---------- FSK acoustic modulation ---------- */
   function frequencyPlan(bandName, order) {
     const band = BANDS[bandName] || BANDS.audible;
@@ -408,12 +497,7 @@
     return { payload, frameBytes, protectedBody, parity, rsBlocks, symbols, config: cfg };
   }
 
-  function modulate(payloadInput, options) {
-    const frame = encodeFrame(payloadInput, options);
-    const cfg = frame.config;
-    const freqs = frequencyPlan(cfg.band, cfg.order);
-    const preamble = preambleSymbols(cfg.order);
-    const allSymbols = preamble.concat(frame.symbols);
+  function synthesizeSymbols(allSymbols, freqs) {
     const out = new Float32Array(allSymbols.length * SYMBOL_SAMPLES);
     const taper = Math.min(24, SYMBOL_SAMPLES >> 3);
     for (let si = 0; si < allSymbols.length; si++) {
@@ -427,8 +511,17 @@
         out[base + n] = 0.72 * envelope * Math.cos(omega * (base + n));
       }
     }
+    return out;
+  }
+
+  function modulate(payloadInput, options) {
+    const frame = encodeFrame(payloadInput, options);
+    const cfg = frame.config;
+    const freqs = frequencyPlan(cfg.band, cfg.order);
+    const preamble = preambleSymbols(cfg.order);
+    const allSymbols = preamble.concat(frame.symbols);
     return {
-      samples: out,
+      samples: synthesizeSymbols(allSymbols, freqs),
       sampleRate: SAMPLE_RATE,
       payload: frame.payload,
       frameBytes: frame.frameBytes,
@@ -443,6 +536,30 @@
       ecc: cfg.ecc,
       bitRateBps: cfg.bitsPerSymbol * SAMPLE_RATE / SYMBOL_SAMPLES
     };
+  }
+
+  /*
+   * Overwrite a burst of `count` bytes in the first Reed-Solomon codeword, then re-synthesize the
+   * waveform, so the receiver hears wrong symbols and has to repair them. The length header sits
+   * outside the codeword and is left alone. Positions match demodulate()'s correctedPositions.
+   */
+  function damageFrame(tx, count, seed) {
+    const limit = tx.ecc / 2;
+    if (!Number.isInteger(count) || count < 0 || count > limit) {
+      throw new RangeError('Burst damage must be a whole number from 0 to ' + limit + ' bytes at ' + tx.ecc + ' parity bytes');
+    }
+    if (count === 0) return { ...tx, damagedPositions: [] };
+    const random = lcg(seed);
+    const block = tx.rsBlocks[0];
+    const start = Math.floor(random() * (block.dataLength + block.parityLength - count + 1));
+    const frameBytes = new Uint8Array(tx.frameBytes);
+    const damagedPositions = [];
+    for (let i = 0; i < count; i++) {
+      frameBytes[LENGTH_HEADER_BYTES + start + i] ^= 1 + Math.floor(random() * 255);
+      damagedPositions.push(start + i);
+    }
+    const symbols = preambleSymbols(tx.order).concat(bytesToSymbols(frameBytes, tx.order === 8 ? 3 : 2));
+    return { ...tx, frameBytes, symbols, samples: synthesizeSymbols(symbols, tx.frequencies), damagedPositions };
   }
 
   function goertzelPower(samples, start, length, frequency, sampleRate) {
@@ -578,12 +695,12 @@
     return best;
   }
 
-  function findPreamble(samples, freqs, order, sampleRate, detector) {
+  function findPreamble(samples, freqs, order, sampleRate, detector, searchAll) {
     const preamble = preambleSymbols(order);
     let best = refinePreamblePosition(samples, detector.approximate + 128, SYMBOL_SAMPLES * 2, 4, freqs, preamble, sampleRate);
     best = refinePreamblePosition(samples, best.position, 5, 1, freqs, preamble, sampleRate);
 
-    if (!(best.score > 0.9)) {
+    if (searchAll || !(best.score > 0.9)) {
       const coarseStep = 32;
       const last = samples.length - preamble.length * SYMBOL_SAMPLES;
       const candidates = [];
@@ -626,15 +743,38 @@
 
   function demodulate(samplesInput, options) {
     const cfg = normalizeOptions(options || {});
-    const inputSamples = samplesInput instanceof Float32Array ? samplesInput : Float32Array.from(samplesInput || []);
+    const rawSamples = samplesInput instanceof Float32Array ? samplesInput : Float32Array.from(samplesInput || []);
+    /* Everything below, including reported frame offsets, is in 44.1 kHz modem samples. */
+    const inputSamples = toModemRate(rawSamples, options && options.sampleRate, cfg);
+    const sampleRate = SAMPLE_RATE;
     const samples = new Float32Array(inputSamples.length + SYMBOL_SAMPLES * 2);
     samples.set(inputSamples);
-    const sampleRate = Number(options && options.sampleRate) || SAMPLE_RATE;
-    if (sampleRate !== SAMPLE_RATE) throw new Error('Only 44100 Hz ChirpWire waveforms are supported');
     const freqs = frequencyPlan(cfg.band, cfg.order);
     const preamble = preambleSymbols(cfg.order);
     const detector = detectNarrowbandStart(samples, freqs, sampleRate);
     const lock = findPreamble(samples, freqs, cfg.order, sampleRate, detector);
+    const first = decodeFrameAt(samples, lock, cfg, freqs, preamble, sampleRate);
+    if (first.ok || !startsInSilence(samples, lock.position, preamble.length)) return first;
+    /* The repeating preamble locked a few symbols early, inside leading silence, and the frame did
+       not decode: search the whole recording once for the real start. */
+    const better = findPreamble(samples, freqs, cfg.order, sampleRate, detector, true);
+    if (better.position === lock.position) return first;
+    const second = decodeFrameAt(samples, better, cfg, freqs, preamble, sampleRate);
+    return second.ok ? second : first;
+  }
+
+  /* A real preamble is equally loud throughout; an early lock opens at least 20 dB quieter than it ends. */
+  function startsInSilence(samples, position, symbolCount) {
+    const power = symbol => {
+      const start = position + symbol * SYMBOL_SAMPLES;
+      let sum = 0;
+      for (let i = start; i < start + SYMBOL_SAMPLES; i++) sum += samples[i] * samples[i];
+      return sum;
+    };
+    return power(0) < power(symbolCount - 1) * 0.01;
+  }
+
+  function decodeFrameAt(samples, lock, cfg, freqs, preamble, sampleRate) {
     if (!(lock.score > 0.55)) {
       return { ok: false, error: 'PREAMBLE_NOT_FOUND', frameOffsetSamples: lock.position, lockScore: lock.score };
     }
@@ -803,6 +943,9 @@
     let offset = Math.max(0, Math.round(Number(options.offset || 0)));
     if (options.randomOffset) offset = Math.floor(random() * Math.max(1, Number(options.maxOffset || 8000)));
     const snr = options.snr == null ? null : Number(options.snr);
+    if (snr != null && !Number.isFinite(snr)) throw new RangeError('SNR must be a finite number of dB');
+    if (!(offset <= MAX_OFFSET_SAMPLES)) throw new RangeError('Leading silence must be at most ' + MAX_OFFSET_SAMPLES + ' samples');
+    if (!(echoDelay <= MAX_ECHO_DELAY_SAMPLES)) throw new RangeError('Echo delay must be at most ' + MAX_ECHO_DELAY_SAMPLES + ' samples');
 
     const echoed = new Float32Array(input.length + echoDelay);
     for (let i = 0; i < input.length; i++) echoed[i] += input[i];
@@ -845,6 +988,7 @@
   }
 
   const PRESETS = Object.freeze({
+    'burst-damage-repair': Object.freeze({ band: 'audible', ecc: 16, order: 4, snr: null, echo: 0, clip: 0, offset: 0, damage: 6, label: 'Burst Damage Repair' }),
     'clean-retro-chirp': Object.freeze({ band: 'audible', ecc: 16, order: 4, snr: null, echo: 0, clip: 0, offset: 0, label: 'Clean Retro Chirp' }),
     'noisy-cafe-8db-fec': Object.freeze({ band: 'audible', ecc: 32, order: 4, snr: 8, echo: 0.08, clip: 0, offset: 900, label: 'Noisy Cafe 8 dB FEC' }),
     'echo-hallway-multipath': Object.freeze({ band: 'audible', ecc: 16, order: 4, snr: 18, echo: 0.3, echoDelaySamples: 1750, clip: 0, offset: 1400, label: 'Echo Hallway Multipath' }),
@@ -857,6 +1001,8 @@
     SAMPLE_RATE,
     SYMBOL_SAMPLES,
     MAX_PAYLOAD_BYTES,
+    MAX_OFFSET_SAMPLES,
+    MAX_ECHO_DELAY_SAMPLES,
     BARKER13,
     BANDS,
     PRESETS,
@@ -880,6 +1026,9 @@
     symbolsToBytes,
     encodeFrame,
     modulate,
+    damageFrame,
+    resample,
+    toModemRate,
     demodulate,
     impairSignal,
     utf8Encode,

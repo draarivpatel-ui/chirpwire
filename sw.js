@@ -1,4 +1,5 @@
-const CACHE_NAME = 'chirpwire-offline-v1';
+const CACHE_PREFIX = 'chirpwire-';
+const CACHE_NAME = `${CACHE_PREFIX}offline-v2`;
 const ASSETS = [
   './',
   './index.html',
@@ -9,24 +10,37 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)));
+  /* 'reload' skips the HTTP cache, so a new version never precaches the previous files. */
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS.map(url => new Request(url, { cache: 'reload' })))));
   self.skipWaiting();
 });
 
+async function activate() {
+  /* Other apps on this origin own their own caches; only this app's older versions are removed. */
+  const keys = await caches.keys();
+  const outdated = keys.filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME);
+  await Promise.all(outdated.map(key => caches.delete(key)));
+  await self.clients.claim();
+  if (!outdated.length) return;
+  /* An older worker already painted its cached page in open tabs, so reload them once. Not awaited:
+     the navigation needs this worker to finish activating before it can be answered. */
+  for (const client of await self.clients.matchAll({ type: 'window' })) client.navigate(client.url).catch(() => {});
+}
+
 self.addEventListener('activate', event => {
-  event.waitUntil(
-    caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))))
-  );
-  self.clients.claim();
+  event.waitUntil(activate());
 });
+
+async function respond(request) {
+  const cache = await caches.open(CACHE_NAME);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response.ok) await cache.put(request, response.clone());
+  return response;
+}
 
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
-  event.respondWith(
-    caches.match(event.request).then(cached => cached || fetch(event.request).then(response => {
-      const copy = response.clone();
-      caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy));
-      return response;
-    }))
-  );
+  event.respondWith(respond(event.request));
 });

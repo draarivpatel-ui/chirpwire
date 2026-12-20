@@ -2,10 +2,11 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import vm from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -318,17 +319,320 @@ test('zero-dependency and zero-external-URL hygiene is strict', () => {
 
 test('browser studio exposes curated presets and offline shell files', () => {
   deepEq(Object.keys(engine.PRESETS).sort(), [
+    'burst-damage-repair',
     'clean-retro-chirp',
     'clipped-mic-recovery',
     'echo-hallway-multipath',
     'near-ultrasonic-whisper',
     'noisy-cafe-8db-fec',
     'unrecoverable-jamming-limit'
-  ].sort(), 'exactly six curated preset keys');
+  ].sort(), 'exactly seven curated preset keys');
   const index = readFileSync(join(projectRoot, 'index.html'), 'utf8');
   truthy(index.includes('src/chirpwire_engine.js'), 'browser loads local engine');
   truthy(index.includes('src/app.js'), 'browser loads local studio script');
   truthy(index.includes('Spectrogram Waterfall'), 'spectrogram UI exists');
   truthy(index.includes('Channel Impairment Lab'), 'impairment lab UI exists');
   countAssertion(() => JSON.parse(readFileSync(join(projectRoot, 'manifest.webmanifest'), 'utf8')));
+});
+
+/* Synthesize a frame directly at another rate, the way a phone's own converter would capture it.
+   Nothing here uses the engine's resampler, so an inverted or drifting ratio cannot cancel out. */
+function synthesizeAt(tx, rate, leadSeconds) {
+  const lead = Math.round(leadSeconds * rate);
+  const symbolSeconds = engine.SYMBOL_SAMPLES / engine.SAMPLE_RATE;
+  const taperSeconds = 24 / engine.SAMPLE_RATE;
+  const length = Math.floor(tx.symbols.length * symbolSeconds * rate);
+  const out = new Float32Array(lead + length);
+  for (let n = 0; n < length; n++) {
+    const time = n / rate;
+    const index = Math.min(tx.symbols.length - 1, Math.floor(time / symbolSeconds));
+    const into = time - index * symbolSeconds;
+    const edge = Math.min(1, Math.max(0, into) / taperSeconds, Math.max(0, symbolSeconds - into) / taperSeconds);
+    const envelope = 0.5 - 0.5 * Math.cos(Math.PI * edge);
+    out[lead + n] = 0.6 * envelope * Math.cos(2 * Math.PI * tx.frequencies[tx.symbols[index]] * time);
+  }
+  return out;
+}
+
+function stereoWav(samples, rate) {
+  const bytes = Buffer.alloc(44 + samples.length * 4);
+  bytes.write('RIFF', 0, 'latin1');
+  bytes.writeUInt32LE(36 + samples.length * 4, 4);
+  bytes.write('WAVEfmt ', 8, 'latin1');
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(2, 22);
+  bytes.writeUInt32LE(rate, 24);
+  bytes.writeUInt32LE(rate * 4, 28);
+  bytes.writeUInt16LE(4, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36, 'latin1');
+  bytes.writeUInt32LE(samples.length * 4, 40);
+  samples.forEach((x, i) => {
+    bytes.writeInt16LE(Math.round(x * 32767), 44 + i * 4);
+    bytes.writeInt16LE(Math.round(x * 0.5 * 32767), 46 + i * 4);
+  });
+  return new Uint8Array(bytes);
+}
+
+test('WAV recordings captured at 48, 32, 24 and 16 kHz decode in mono and stereo', () => {
+  const payload = engine.utf8Encode('phone recording, 48 kHz and friends');
+  const cases = [
+    [48000, 'audible', 4], [48000, 'audible', 8], [48000, 'ultrasonic', 4], [48000, 'ultrasonic', 8],
+    [32000, 'audible', 4], [24000, 'audible', 4], [16000, 'audible', 4], [16000, 'audible', 8]
+  ];
+  for (const [rate, band, order] of cases) {
+    const options = { band, order, ecc: 16 };
+    const tx = engine.modulate(payload, options);
+    const captured = synthesizeAt(tx, rate, 0.1);
+    const nativeLock = engine.demodulate(synthesizeAt(tx, engine.SAMPLE_RATE, 0.1), options).frameOffsetSamples;
+    for (const [layout, wav] of [['mono', engine.encodeWav(captured, rate)], ['stereo', stereoWav(captured, rate)]]) {
+      const label = `${rate} Hz ${band} ${order}-FSK ${layout}`;
+      const parsed = engine.parseWav(wav);
+      eq(parsed.sampleRate, rate, `${label}: header rate`);
+      const result = engine.demodulate(parsed.samples, { ...options, sampleRate: parsed.sampleRate });
+      truthy(result.ok, `${label}: decodes`);
+      eq(result.correctedBytes, 0, `${label}: needs no repair`);
+      eq(result.text, 'phone recording, 48 kHz and friends', `${label}: payload`);
+      truthy(Math.abs(result.frameOffsetSamples - nativeLock) <= 2, `${label}: frame lock ${result.frameOffsetSamples} matches the 44.1 kHz lock ${nativeLock}`);
+    }
+  }
+});
+
+test('recordings that open with silence decode at every supported rate', () => {
+  const text = 'native 11025';
+  for (const [band, order, rates] of [
+    ['audible', 4, [8000, 11025, 22050, 44100, 48000, 96000, 192000]],
+    ['ultrasonic', 8, [44100, 48000, 192000]]
+  ]) {
+    const options = { band, order, ecc: 16 };
+    const tx = engine.modulate(engine.utf8Encode(text), options);
+    for (const rate of rates) {
+      for (const lead of [0.05, 0.1]) {
+        const result = engine.demodulate(synthesizeAt(tx, rate, lead), { ...options, sampleRate: rate });
+        eq(result.text, text, `${rate} Hz ${band} ${order}-FSK after ${lead} s of silence: ${result.error}`);
+      }
+    }
+  }
+});
+
+test('resampler matches an ideal sine, is deterministic, and refuses unusable rates', () => {
+  for (const [from, hz] of [[48000, 1000], [48000, 17500], [32000, 3000], [16000, 3000], [96000, 3000]]) {
+    const input = Float32Array.from({ length: Math.floor(from / 4) }, (_, i) => Math.sin(2 * Math.PI * hz * i / from));
+    const output = engine.resample(input, from, 44100);
+    eq(output.length, Math.ceil(input.length * 44100 / from), `${from} Hz output length`);
+    let worst = 0;
+    for (let i = 500; i < output.length - 500; i++) {
+      worst = Math.max(worst, Math.abs(output[i] - Math.sin(2 * Math.PI * hz * i / 44100)));
+    }
+    truthy(worst < 0.001, `${hz} Hz from ${from} Hz stays within 0.001 of ideal, worst ${worst}`);
+    deepEq(engine.resample(input, from, 44100), output, `${from} Hz conversion repeats exactly`);
+  }
+  const alias = Float32Array.from({ length: 24000 }, (_, i) => Math.sin(2 * Math.PI * 30000 * i / 96000));
+  truthy(engine.resample(alias, 96000, 44100).slice(500, -500).every(x => Math.abs(x) < 0.001), 'tones above the new Nyquist limit are removed');
+  const native = new Float32Array([0.1, -0.2, 0.3]);
+  eq(engine.resample(native, 44100, 44100), native, '44.1 kHz input passes through untouched');
+  throwsExact(() => engine.demodulate(new Float32Array(9000), { band: 'ultrasonic', sampleRate: 32000 }), /SAMPLE_RATE_TOO_LOW/, '32 kHz cannot carry the near-ultrasonic band');
+  for (const rate of [0, 1, 7999, 192001, 44100.5, NaN]) {
+    throwsExact(() => engine.demodulate(new Float32Array(9000), { sampleRate: rate }), /UNSUPPORTED_SAMPLE_RATE/, `rate ${rate} is refused`);
+  }
+});
+
+test('burst damage of N bytes is repaired exactly, up to the correction limit', () => {
+  const payload = engine.utf8Encode('Hello Code Olympics 2026!');
+  for (const order of [4, 8]) {
+    for (const ecc of [8, 16, 32]) {
+      const options = { band: 'audible', order, ecc };
+      const tx = engine.modulate(payload, options);
+      for (let count = 0; count <= ecc / 2; count++) {
+        const label = `${order}-FSK ecc ${ecc} damage ${count}`;
+        const damaged = engine.damageFrame(tx, count, 7);
+        eq(damaged.damagedPositions.length, count, `${label}: injected count`);
+        const result = engine.demodulate(damaged.samples, options);
+        truthy(result.ok && result.crcOk, `${label}: decodes`);
+        eq(result.correctedBytes, count, `${label}: repaired count equals damaged count`);
+        deepEq(result.correctedPositions, damaged.damagedPositions, `${label}: repaired positions equal damaged positions`);
+        deepEq(result.payload, payload, `${label}: payload`);
+      }
+      deepEq(engine.damageFrame(tx, 3, 7).samples, engine.damageFrame(tx, 3, 7).samples, `${order}-FSK ecc ${ecc}: same seed gives the same waveform`);
+      for (const count of [ecc / 2 + 1, -1, 1.5, NaN]) {
+        throwsExact(() => engine.damageFrame(tx, count, 7), /Burst damage must be/, `${order}-FSK ecc ${ecc}: damage ${count} refused`);
+      }
+    }
+  }
+  const long = engine.modulate(new Uint8Array(700).fill(65), { ecc: 16 });
+  const longResult = engine.demodulate(engine.damageFrame(long, 8, 7).samples, { ecc: 16 });
+  eq(longResult.correctedBytes, 8, 'a multi-block frame repairs a full burst in its first block');
+
+  const preset = engine.PRESETS['burst-damage-repair'];
+  const presetFrame = engine.damageFrame(engine.modulate(payload, preset), preset.damage, 0xC0DE2026);
+  const presetResult = engine.demodulate(engine.impairSignal(presetFrame.samples, preset), preset);
+  eq(presetResult.correctedBytes, 6, 'the burst preset repairs six bytes');
+  eq(Object.keys(engine.PRESETS)[0], 'burst-damage-repair', 'the burst preset is selected first');
+});
+
+test('CLI rejects invalid flags quickly with a named error', () => {
+  const cli = join(projectRoot, 'bin', 'chirpwire.mjs');
+  const cases = [
+    [['--snr', 'abc'], '--snr'], [['--snr', 'NaN'], '--snr'], [['--snr', 'Infinity'], '--snr'], [['--snr', ''], '--snr'], [['--snr', '1e999'], '--snr'],
+    [['--band', 'fm'], '--band'], [['--band', 'constructor'], '--band'],
+    [['--offset', '99999999999999'], '--offset'], [['--offset', '1e308'], '--offset'], [['--offset', '441001'], '--offset'], [['--offset', '-1'], '--offset'], [['--offset', '1.5'], '--offset'],
+    [['--echoDelay', '99999999999'], '--echoDelay'], [['--echo', 'loud'], '--echo'], [['--clip', '2'], '--clip'], [['--seed', 'x'], '--seed'],
+    [['--ecc', '9'], '--ecc'], [['--order', '5'], '--order'], [['--damage', '9'], '--damage'], [['--damage', '5', '--ecc', '8'], '--damage'],
+    [['--snrr', '8'], '--snrr']
+  ];
+  for (const [flags, name] of cases) {
+    const run = spawnSync(process.execPath, [cli, 'roundtrip', 'x', ...flags], { encoding: 'utf8', timeout: 20000 });
+    eq(run.status, 1, `${flags.join(' ')} exits 1`);
+    truthy(run.stderr.startsWith('chirpwire: ') && run.stderr.includes(name), `${flags.join(' ')} names the flag: ${run.stderr}`);
+    eq(run.stdout, '', `${flags.join(' ')} prints no result`);
+  }
+  const edge = spawnSync(process.execPath, [cli, 'roundtrip', 'x', '--offset', '441000', '--damage', '8'], { encoding: 'utf8', timeout: 60000 });
+  eq(edge.status, 0, `largest allowed offset still works: ${edge.stderr}`);
+  truthy(edge.stdout.includes('correctedBytes=8'), 'CLI reports the repaired bytes');
+  throwsExact(() => engine.impairSignal(new Float32Array(4), { offset: 1e12 }), RangeError, 'engine bounds the offset too');
+  throwsExact(() => engine.impairSignal(new Float32Array(4), { snr: NaN }), RangeError, 'engine refuses a NaN SNR');
+});
+
+test('every CLI command documented in the README exits 0', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'chirpwire-readme-'));
+  try {
+    const commands = readFileSync(join(projectRoot, 'README.md'), 'utf8').split(/\r?\n/).filter(line => /^node (bin|-e)/.test(line));
+    eq(commands.length, 7, 'README command count');
+    for (const command of commands) {
+      const line = command.replace(/^node/, JSON.stringify(process.execPath)).replace('bin/chirpwire.mjs', JSON.stringify(join(projectRoot, 'bin', 'chirpwire.mjs')));
+      const run = spawnSync(line, { cwd: temp, shell: true, encoding: 'utf8', timeout: 60000 });
+      eq(run.status, 0, `${command}: ${run.stderr}`);
+      if (command.includes('--damage 12')) truthy(run.stdout.includes('bitExact=true') && run.stdout.includes('correctedBytes=12'), 'damage example prints what the README says');
+    }
+    deepEq(readFileSync(join(temp, 'recovered.bin')), readFileSync(join(temp, 'payload.bin')), 'README binary example recovers its input');
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('service worker only reads, writes and deletes its own caches', async () => {
+  const stores = new Map();
+  const open = name => {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const store = stores.get(name);
+    return {
+      addAll: async requests => requests.forEach(request => store.set(request.url, `installed ${request.url}`)),
+      match: async request => store.get(request.url),
+      put: async (request, response) => store.set(request.url, response)
+    };
+  };
+  const listeners = {};
+  const navigated = [];
+  const fetched = [];
+  const context = {
+    caches: {
+      open: async name => open(name),
+      keys: async () => [...stores.keys()],
+      delete: async name => stores.delete(name),
+      match: async () => { throw new Error('origin-wide cache lookup'); }
+    },
+    Request: class { constructor(url, init) { this.url = url; this.cache = init.cache; } },
+    fetch: async request => { fetched.push(request.url); return { ok: request.url !== 'missing', body: request.url, clone() { return this; } }; },
+    self: {
+      addEventListener: (type, handler) => { listeners[type] = handler; },
+      skipWaiting: () => {},
+      clients: { claim: async () => {}, matchAll: async () => [{ url: 'page', navigate: async url => { navigated.push(url); } }] }
+    }
+  };
+  vm.runInNewContext(readFileSync(join(projectRoot, 'sw.js'), 'utf8'), context);
+  const fire = async (type, request) => {
+    let pending;
+    listeners[type]({ request, waitUntil: promise => { pending = promise; }, respondWith: promise => { pending = promise; } });
+    return pending;
+  };
+
+  open('braillecraft-v3');
+  open('my-chirpwire-notes');
+  open('chirpwire-offline-v1');
+  stores.get('braillecraft-v3').set('shared', 'sibling copy');
+  await fire('install');
+  const current = [...stores.keys()].find(key => key.startsWith('chirpwire-') && key !== 'chirpwire-offline-v1');
+  eq(current, 'chirpwire-offline-v2', 'cache name is bumped');
+  await fire('activate');
+  deepEq([...stores.keys()].sort(), ['braillecraft-v3', 'chirpwire-offline-v2', 'my-chirpwire-notes'], 'only the old ChirpWire cache is deleted');
+  deepEq(navigated, ['page'], 'open pages reload once after an upgrade');
+  await fire('activate');
+  eq(navigated.length, 1, 'no reload when there was nothing to upgrade');
+
+  eq((await fire('fetch', { method: 'GET', url: 'shared' })).body, 'shared', 'a sibling cache entry is never served');
+  eq(await fire('fetch', { method: 'GET', url: './index.html' }), 'installed ./index.html', 'own cached file is served');
+  await fire('fetch', { method: 'GET', url: 'missing' });
+  falsey(stores.get(current).has('missing'), 'failed responses are not cached');
+  eq(await fire('fetch', { method: 'POST', url: 'x' }), undefined, 'non-GET requests are ignored');
+  deepEq(fetched, ['shared', 'missing'], 'only uncached files reach the network');
+});
+
+/* Enough of a page to run src/app.js. Canvas follows the real rule that setting .height rewrites the attribute. */
+function loadStudio() {
+  const elements = {};
+  const drawing = new Proxy({}, { get: (target, key) => key === 'createLinearGradient' ? () => ({ addColorStop() {} }) : (target[key] ?? (() => {})), set: (target, key, value) => { target[key] = value; return true; } });
+  const make = () => {
+    const attributes = {};
+    const handlers = {};
+    return {
+      value: '', textContent: '', innerHTML: '', hidden: false, dataset: {}, children: [], handlers,
+      addEventListener(type, handler) { (handlers[type] ||= []).push(handler); },
+      fire(type) { for (const handler of handlers[type] || []) handler({ target: this }); },
+      appendChild(child) { this.children.push(child); },
+      setAttribute(name, value) { attributes[name] = String(value); },
+      getAttribute: name => attributes[name] ?? null,
+      getBoundingClientRect: () => ({ width: 600 }),
+      getContext: () => drawing,
+      get width() { return Number(attributes.width); }, set width(value) { attributes.width = String(value); },
+      get height() { return Number(attributes.height); }, set height(value) { attributes.height = String(value); }
+    };
+  };
+  const $ = id => elements[id] ||= make();
+  for (const [id, height] of [['scope', 260], ['spectrogram', 340], ['energy', 340]]) $(id).height = height;
+  Object.assign($('message'), { value: 'first message' });
+  for (const [id, value] of Object.entries({ band: 'audible', ecc: '16', order: '4', snr: '30', echo: '0', clip: '0', offset: '0', damage: '6', preset: 'burst-damage-repair' })) $(id).value = value;
+  const window = { ChirpWireEngine: engine, devicePixelRatio: 2, addEventListener() {} };
+  vm.runInNewContext(readFileSync(join(projectRoot, 'src', 'app.js'), 'utf8'), {
+    window, navigator: {}, location: { protocol: 'file:' }, document: { getElementById: $, createElement: make }
+  });
+  return $;
+}
+
+test('studio canvases keep their size across repeated Retina redraws', () => {
+  const $ = loadStudio();
+  for (let click = 0; click < 6; click++) $('impairDecode').fire('click');
+  deepEq([$('scope').height, $('spectrogram').height, $('energy').height], [520, 680, 680], 'canvas heights stay at twice the design height');
+});
+
+test('studio always sends the message on screen and explains messages it cannot send', () => {
+  const $ = loadStudio();
+  $('impairDecode').fire('click');
+  truthy($('telemetry').textContent.includes('payload: "first message"'), 'first message decodes');
+  truthy($('telemetry').textContent.includes('Reed-Solomon repaired bytes: 6'), 'default settings show a visible repair');
+  eq($('byteMap').children.filter(cell => cell.className === 'bad').length, 6, 'byte map marks six repaired bytes');
+
+  $('message').value = 'second message';
+  $('impairDecode').fire('click');
+  truthy($('telemetry').textContent.includes('payload: "second message"'), 'edited message is re-encoded');
+  truthy($('telemetry').textContent.includes('bit-exact versus studio input: true'), 'edited message matches the form');
+
+  for (const [value, pattern] of [['', /Enter a message/], ['\u00e9'.repeat(1025), /2050 bytes.*2048/]]) {
+    for (const button of ['synthesize', 'impairDecode', 'play', 'download', 'downloadImpaired']) {
+      $('message').value = value;
+      $(button).fire('click');
+      falsey($('messageError').hidden, `${button}: error is visible`);
+      truthy(pattern.test($('messageError').textContent), `${button}: ${$('messageError').textContent}`);
+      eq($('telemetry').textContent, 'No frame decoded yet.', `${button}: no stale result stays on screen`);
+    }
+  }
+  $('message').value = 'third message';
+  $('message').fire('input');
+  truthy($('messageError').hidden, 'fixing the message clears the error');
+  $('impairDecode').fire('click');
+  truthy($('telemetry').textContent.includes('payload: "third message"'), 'recovers after an error');
+
+  $('ecc').value = '8';
+  $('ecc').fire('change');
+  eq($('damage').max, '4', 'damage range follows the parity setting');
 });

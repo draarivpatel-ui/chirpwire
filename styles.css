@@ -175,6 +175,17 @@ textarea:focus, select:focus, input[type="file"]:focus {
   box-shadow: 0 0 0 3px rgba(65,232,255,.12);
 }
 
+[hidden] { display: none !important; }
+
+textarea[aria-invalid="true"] { border-color: var(--red); }
+
+.field-error {
+  margin: 8px 0 0;
+  color: #ff8fa4;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
 .controls.three {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

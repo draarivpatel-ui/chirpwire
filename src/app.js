@@ -46,6 +46,12 @@
     $('clipOut').textContent = Number(clip.value) <= 0 ? 'off' : Number(clip.value).toFixed(2);
     $('offsetOut').textContent = `${offset.value} samples`;
     $('damageOut').textContent = `${damage.value} of ${damage.max} repairable bytes`;
+    /* The name stays constant ("AWGN noise"); the live value rides along as the value text. */
+    snr.setAttribute('aria-valuetext', $('snrOut').textContent);
+    echo.setAttribute('aria-valuetext', $('echoOut').textContent);
+    clip.setAttribute('aria-valuetext', $('clipOut').textContent);
+    offset.setAttribute('aria-valuetext', $('offsetOut').textContent);
+    damage.setAttribute('aria-valuetext', $('damageOut').textContent);
   }
 
   function syncDamageLimit() {
@@ -164,9 +170,21 @@
         ctx.fillRect(c * cellW, r * cellH, Math.ceil(cellW), Math.ceil(cellH));
       }
     }
-    ctx.fillStyle = 'rgba(233,244,255,.88)';
-    ctx.font = `${Math.max(11, width / 80)}px ui-monospace, monospace`;
-    ctx.fillText(`${bandInfo.minHz} to ${bandInfo.maxHz} Hz · preamble chirp and FSK symbols`, 12, 20);
+  }
+
+  /* The caption and canvas labels describe the frame on screen now, so a screen reader is never told about a frame that was replaced. */
+  function describeInstruments(opts) {
+    const cfg = opts || modemOptions();
+    const bandInfo = engine.BANDS[cfg.band === 'ultrasonic' ? 'ultrasonic' : 'audible'];
+    const drawn = Boolean(shownSamples && shownSamples.length);
+    const mark = lastResult && Number.isFinite(lastResult.frameOffsetSamples) && lastResult.frameOffsetSamples >= 0
+      ? `, ${lastResult.ok ? 'preamble locked' : 'frame-start candidate'} at sample ${lastResult.frameOffsetSamples}`
+      : '';
+    $('spectroCaption').textContent = drawn ? `${bandInfo.minHz} to ${bandInfo.maxHz} Hz · preamble chirp and FSK symbols` : '';
+    $('bandRange').textContent = `Tones from ${bandInfo.minHz} to ${bandInfo.maxHz} Hz`;
+    $('scope').setAttribute('aria-label', drawn ? `Oscilloscope: acoustic waveform of the current frame${mark}` : 'Oscilloscope: no frame on screen');
+    $('spectrogram').setAttribute('aria-label', drawn ? `Spectrogram: tone energy over time across the ${bandInfo.minHz} to ${bandInfo.maxHz} Hz band` : 'Spectrogram: no frame on screen');
+    $('energy').setAttribute('aria-label', drawn ? 'Goertzel tone energy: detector output at each carrier frequency for the first data symbol' : 'Goertzel tone energy: no frame on screen');
   }
 
   function drawEnergy(samples, opts) {
@@ -206,6 +224,7 @@
     drawWave(samples);
     drawSpectrogram(samples, opts);
     drawEnergy(samples, opts);
+    describeInstruments(opts);
   }
 
   function messageProblem(payload) {
@@ -315,7 +334,9 @@
       if (injected) lines.push(injected);
       lines.push(`frame-start candidate: sample ${result.frameOffsetSamples}`);
       lines.push(`preamble lock score: ${(result.lockScore || 0).toFixed(3)}`);
-      if (result.snrDb) lines.push(`tone-margin estimate: ${result.snrDb.toFixed(2)} dB`);
+      /* snrDb is residual noise after equalization; toneMarginDb is the winning-tone lead. They are different measurements. */
+      if (Number.isFinite(result.snrDb)) lines.push(`residual-noise SNR estimate: ${result.snrDb.toFixed(2)} dB`);
+      if (Number.isFinite(result.toneMarginDb)) lines.push(`tone-margin estimate: ${result.toneMarginDb.toFixed(2)} dB`);
     }
     telemetry.textContent = lines.join('\n');
 

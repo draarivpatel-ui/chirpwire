@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'chirpwire-';
-const CACHE_NAME = `${CACHE_PREFIX}offline-v3`;
+const CACHE_NAME = `${CACHE_PREFIX}offline-v4`;
 const ASSETS = [
   './',
   './index.html',

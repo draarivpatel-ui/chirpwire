@@ -188,9 +188,28 @@ textarea[aria-invalid="true"] { border-color: var(--red); }
 
 .controls.three {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin: 14px 0;
+}
+
+/* Band names are long, so that picker owns a full row. Its tone range is text below it, where it can wrap. */
+.controls.three > .band-choice { grid-column: 1 / -1; }
+
+.band-choice {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.band-choice label { margin-bottom: 7px; }
+
+.control-note {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .button-row, .preset-row {
@@ -242,10 +261,41 @@ button.danger {
   margin-top: 16px;
 }
 
+/* Slider rows: the name sits left, the live value right, the track below both. */
+.slider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.slider label { display: inline; }
+
 .sliders output {
-  float: right;
   color: var(--cyan);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.slider input[type="range"] { grid-column: 1 / -1; }
+
+.canvas-wrap { position: relative; }
+
+.canvas-caption {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  max-width: calc(100% - 24px);
+  margin: 0;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: rgba(2, 9, 20, 0.92);
+  color: var(--text);
+  font: 600 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  pointer-events: none;
 }
 
 input[type="range"] {

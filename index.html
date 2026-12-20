@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#07111f">
+  <meta name="description" content="ChirpWire is a zero-dependency acoustic data-over-sound studio. Send UTF-8 bytes as resilient FSK sound with Reed-Solomon error correction and watch the modem repair damaged frames in your browser.">
   <title>ChirpWire: Acoustic Data-over-Sound Studio</title>
   <link rel="icon" href="favicon.ico" sizes="64x64">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -37,12 +38,14 @@
         <p id="messageError" class="field-error" role="alert" hidden></p>
 
         <div class="controls three">
-          <label>Acoustic band
-            <select id="band">
-              <option value="audible">Audible Retro Modem (1200 to 3200 Hz)</option>
-              <option value="ultrasonic">High-Pitch Near-Ultrasonic (14500 to 17500 Hz)</option>
+          <div class="band-choice">
+            <label for="band">Acoustic band</label>
+            <select id="band" aria-describedby="bandRange">
+              <option value="audible">Audible Retro Modem</option>
+              <option value="ultrasonic">High-Pitch Near-Ultrasonic</option>
             </select>
-          </label>
+            <p id="bandRange" class="control-note">Tones from 1200 to 3200 Hz</p>
+          </div>
           <label>FEC parity
             <select id="ecc">
               <option value="8">8 parity bytes · t=4</option>
@@ -63,7 +66,7 @@
           <button id="play">Play Through Speakers</button>
           <button id="download">Download WAV</button>
         </div>
-        <p id="txStatus" class="status">Ready. Nothing leaves this page; every sample is synthesized locally.</p>
+        <p id="txStatus" class="status" role="status" aria-live="polite">Ready. Nothing leaves this page; every sample is synthesized locally.</p>
       </article>
 
       <article class="panel lab">
@@ -77,22 +80,33 @@
           </label>
           <button id="applyPreset">Apply Preset</button>
         </div>
+        <!-- Each slider announces its own value text, so the readout beside it is not a live region. -->
         <div class="sliders">
-          <label>Burst / Symbol Damage <output id="damageOut">6 of 8 repairable bytes</output>
-            <input id="damage" type="range" min="0" max="8" step="1" value="6">
-          </label>
-          <label>AWGN noise <output id="snrOut">clean</output>
-            <input id="snr" type="range" min="-15" max="30" step="1" value="30">
-          </label>
-          <label>Room echo / multipath <output id="echoOut">0.00</output>
-            <input id="echo" type="range" min="0" max="0.8" step="0.01" value="0">
-          </label>
-          <label>Hard microphone clipping <output id="clipOut">off</output>
-            <input id="clip" type="range" min="0" max="1" step="0.01" value="0">
-          </label>
-          <label>Leading silence offset <output id="offsetOut">0 samples</output>
-            <input id="offset" type="range" min="0" max="8000" step="100" value="0">
-          </label>
+          <div class="slider">
+            <label for="damage">Burst / Symbol Damage</label>
+            <output id="damageOut" for="damage" aria-live="off">6 of 8 repairable bytes</output>
+            <input id="damage" type="range" min="0" max="8" step="1" value="6" aria-describedby="damageOut">
+          </div>
+          <div class="slider">
+            <label for="snr">AWGN noise</label>
+            <output id="snrOut" for="snr" aria-live="off">clean</output>
+            <input id="snr" type="range" min="-15" max="30" step="1" value="30" aria-describedby="snrOut">
+          </div>
+          <div class="slider">
+            <label for="echo">Room echo / multipath</label>
+            <output id="echoOut" for="echo" aria-live="off">0.00</output>
+            <input id="echo" type="range" min="0" max="0.8" step="0.01" value="0" aria-describedby="echoOut">
+          </div>
+          <div class="slider">
+            <label for="clip">Hard microphone clipping</label>
+            <output id="clipOut" for="clip" aria-live="off">off</output>
+            <input id="clip" type="range" min="0" max="1" step="0.01" value="0" aria-describedby="clipOut">
+          </div>
+          <div class="slider">
+            <label for="offset">Leading silence offset</label>
+            <output id="offsetOut" for="offset" aria-live="off">0 samples</output>
+            <input id="offset" type="range" min="0" max="8000" step="100" value="0" aria-describedby="offsetOut">
+          </div>
         </div>
         <div class="button-row">
           <button id="impairDecode" class="primary danger">Impair &amp; Decode</button>
@@ -112,7 +126,7 @@
           <input id="wavFile" type="file" accept=".wav,audio/wav">
           <label class="wav-file-label" for="wavFile">Decode an external ChirpWire WAV file</label>
         </div>
-        <pre id="telemetry" class="telemetry">No frame decoded yet.</pre>
+        <pre id="telemetry" class="telemetry" role="status" aria-live="polite">No frame decoded yet.</pre>
         <div id="byteMap" class="byte-map" role="img" aria-label="Reed-Solomon repaired byte positions"></div>
       </article>
 
@@ -121,7 +135,7 @@
           <span class="lamp blue"></span>
           <h2>Oscilloscope</h2>
         </div>
-        <canvas id="scope" width="960" height="260"></canvas>
+        <canvas id="scope" width="960" height="260" role="img" aria-label="Oscilloscope: acoustic waveform of the current frame">Waveform of the synthesized acoustic frame. Numeric timing appears in the receive telemetry.</canvas>
       </article>
     </section>
 
@@ -131,14 +145,17 @@
           <span class="lamp violet"></span>
           <h2>Spectrogram Waterfall</h2>
         </div>
-        <canvas id="spectrogram" width="960" height="340"></canvas>
+        <div class="canvas-wrap">
+          <canvas id="spectrogram" width="960" height="340" role="img" aria-label="Spectrogram: tone energy over time across the 1200 to 3200 Hz band">Spectrogram of tone energy over time. The frequency range appears in the label on the chart.</canvas>
+          <p id="spectroCaption" class="canvas-caption" aria-hidden="true"></p>
+        </div>
       </article>
       <article class="panel visual">
         <div class="panel-title">
           <span class="lamp red"></span>
           <h2>Goertzel Tone Energy</h2>
         </div>
-        <canvas id="energy" width="960" height="340"></canvas>
+        <canvas id="energy" width="960" height="340" role="img" aria-label="Goertzel tone energy: detector output at each carrier frequency for the first data symbol">Bar chart of detector energy at each carrier frequency, labeled in hertz along the bottom.</canvas>
       </article>
     </section>
 

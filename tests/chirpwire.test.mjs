@@ -375,6 +375,73 @@ test('favicon assets and accessible receive markup regress cleanly', () => {
   truthy(/\baria-label="Reed-Solomon repaired byte positions"/.test(byteMapTags[0]), 'byte map keeps its accessible description');
 });
 
+test('impairment sliders, canvas instruments and result regions carry programmatic labels', () => {
+  const index = readFileSync(join(projectRoot, 'index.html'), 'utf8');
+  const labelBlocks = [...index.matchAll(/<label\b([^>]*)>([\s\S]*?)<\/label>/g)];
+  const tagsFor = (element, id) => index.match(new RegExp(`<${element}\\b[^>]*\\bid="${id}"[^>]*>`, 'g')) || [];
+
+  for (const [id, outId, name] of [
+    ['damage', 'damageOut', 'Burst / Symbol Damage'],
+    ['snr', 'snrOut', 'AWGN noise'],
+    ['echo', 'echoOut', 'Room echo / multipath'],
+    ['clip', 'clipOut', 'Hard microphone clipping'],
+    ['offset', 'offsetOut', 'Leading silence offset']
+  ]) {
+    const inputs = tagsFor('input', id);
+    eq(inputs.length, 1, `${id}: exactly one slider input`);
+    truthy(/\btype="range"/.test(inputs[0]), `${id}: input is a range slider`);
+    const names = labelBlocks.filter(([, attrs]) => new RegExp(`\\bfor="${id}"`).test(attrs));
+    eq(names.length, 1, `${id}: exactly one label points at the slider`);
+    eq(names[0][2].trim(), name, `${id}: programmatic name is the visible name`);
+    const wrapped = labelBlocks.some(([, attrs, inner]) => !/\bfor=/.test(attrs) && new RegExp(`<input\\b[^>]*\\bid="${id}"`).test(inner));
+    falsey(wrapped, `${id}: slider is not wrapped by an implicit label`);
+    const readouts = tagsFor('output', outId);
+    eq(readouts.length, 1, `${outId}: exactly one value readout`);
+    truthy(new RegExp(`\\bfor="${id}"`).test(readouts[0]), `${outId}: readout names its slider`);
+    truthy(new RegExp(`\\baria-describedby="${outId}"`).test(inputs[0]), `${id}: slider describes itself with its readout`);
+    truthy(/\baria-live="off"/.test(readouts[0]), `${outId}: readout does not repeat what the slider announces`);
+  }
+
+  /* A readout is labelable too, so an implicit label that wrapped one used to name the readout instead of its slider. */
+  for (const [, attrs, inner] of labelBlocks) {
+    if (/\bfor=/.test(attrs)) continue;
+    const controls = inner.match(/<(?:input|select|textarea|output|button|meter|progress)\b/g) || [];
+    eq(controls.length, 1, `implicit label wraps exactly one control: ${inner.trim().replace(/\s+/g, ' ').slice(0, 48)}`);
+    falsey(/<output\b/.test(inner), 'no implicit label wraps a value readout');
+  }
+
+  const bandLabels = labelBlocks.filter(([, attrs]) => /\bfor="band"/.test(attrs));
+  eq(bandLabels.length, 1, 'acoustic band picker has exactly one explicit label');
+  eq(bandLabels[0][2].trim(), 'Acoustic band', 'acoustic band label carries its visible name');
+  const bandSelect = index.match(/<select\b[^>]*\bid="band"[^>]*>/)[0];
+  truthy(/\baria-describedby="bandRange"/.test(bandSelect), 'acoustic band picker points at its tone range');
+  truthy(index.includes(`>Tones from ${engine.BANDS.audible.minHz} to ${engine.BANDS.audible.maxHz} Hz</p>`), 'default tone range is visible text under the picker');
+  for (const [value, key] of [['audible', 'audible'], ['ultrasonic', 'ultrasonic']]) {
+    const option = index.match(new RegExp(`<option\\b[^>]*\\bvalue="${value}"[^>]*>([^<]*)<\\/option>`)) || [];
+    eq(option[1], engine.BANDS[key].name, `${value} option shows the documented band name on its own`);
+  }
+
+  for (const [id, name] of [['scope', 'Oscilloscope'], ['spectrogram', 'Spectrogram'], ['energy', 'Goertzel tone energy']]) {
+    const opening = index.match(new RegExp(`<canvas\\b[^>]*\\bid="${id}"[^>]*>`)) || [];
+    const fallback = index.match(new RegExp(`<canvas\\b[^>]*\\bid="${id}"[^>]*>([\\s\\S]*?)</canvas>`)) || [];
+    eq(opening.length, 1, `${id}: one canvas`);
+    truthy(/\brole="img"/.test(opening[0]), `${id}: canvas is exposed as an image`);
+    truthy(new RegExp(`\\baria-label="${name}: [^"]+"`).test(opening[0]), `${id}: canvas has a descriptive accessible name`);
+    truthy(fallback[1].trim().length >= 40, `${id}: canvas keeps fallback text for browsers without canvas support`);
+  }
+  const audible = `${engine.BANDS.audible.minHz} to ${engine.BANDS.audible.maxHz} Hz`;
+  truthy(index.includes(`aria-label="Spectrogram: tone energy over time across the ${audible} band"`), 'spectrogram name states the default acoustic band');
+  truthy(/<p\s+id="spectroCaption"\s+class="canvas-caption"\s+aria-hidden="true"><\/p>/.test(index), 'visible frequency caption is one element whose facts the canvas name already carries');
+
+  for (const id of ['txStatus', 'telemetry']) {
+    const region = index.match(new RegExp(`<(?:p|pre)\\b[^>]*\\bid="${id}"[^>]*>`)) || [];
+    eq(region.length, 1, `${id}: one result region`);
+    truthy(/\brole="status"/.test(region[0]), `${id}: is a status region`);
+    truthy(/\baria-live="polite"/.test(region[0]), `${id}: announces changes politely`);
+  }
+  truthy(/<meta\s+name="description"\s+content="[^"]{50,}?">/.test(index), 'page declares a description for search engines');
+});
+
 /* Synthesize a frame directly at another rate, the way a phone's own converter would capture it.
    Nothing here uses the engine's resampler, so an inverted or drifting ratio cannot cancel out. */
 function synthesizeAt(tx, rate, leadSeconds) {
@@ -590,10 +657,12 @@ test('service worker only reads, writes and deletes its own caches', async () =>
   open('braillecraft-v3');
   open('my-chirpwire-notes');
   open('chirpwire-offline-v1');
+  open('chirpwire-offline-v3');
   stores.get('braillecraft-v3').set('shared', 'sibling copy');
+  const before = new Set(stores.keys());
   await fire('install');
-  const current = [...stores.keys()].find(key => key.startsWith('chirpwire-') && key !== 'chirpwire-offline-v1');
-  eq(current, 'chirpwire-offline-v3', 'cache name is bumped');
+  const current = [...stores.keys()].find(key => !before.has(key));
+  eq(current, 'chirpwire-offline-v4', 'cache name is bumped');
   deepEq([...stores.get(current).keys()].sort(), [
     './',
     './favicon.ico',
@@ -606,7 +675,7 @@ test('service worker only reads, writes and deletes its own caches', async () =>
     './styles.css'
   ].sort(), 'offline shell precaches the exact app and icon asset list');
   await fire('activate');
-  deepEq([...stores.keys()].sort(), ['braillecraft-v3', 'chirpwire-offline-v3', 'my-chirpwire-notes'], 'only the old ChirpWire cache is deleted');
+  deepEq([...stores.keys()].sort(), ['braillecraft-v3', 'chirpwire-offline-v4', 'my-chirpwire-notes'], 'only the old ChirpWire caches are deleted');
   deepEq(navigated, ['page'], 'open pages reload once after an upgrade');
   await fire('activate');
   eq(navigated.length, 1, 'no reload when there was nothing to upgrade');
@@ -686,4 +755,85 @@ test('studio always sends the message on screen and explains messages it cannot 
   $('ecc').value = '8';
   $('ecc').fire('change');
   eq($('damage').max, '4', 'damage range follows the parity setting');
+});
+
+test('studio keeps slider value text, instrument descriptions and failure telemetry truthful', () => {
+  const $ = loadStudio();
+  deepEq(
+    Object.fromEntries(['damage', 'snr', 'echo', 'clip', 'offset'].map(id => [id, $(id).getAttribute('aria-valuetext')])),
+    { damage: '6 of 8 repairable bytes', snr: 'clean', echo: '0.00', clip: 'off', offset: '0 samples' },
+    'every slider starts with its visible value as accessible value text'
+  );
+  for (const [id, value, expected] of [
+    ['snr', '8', '8 dB'], ['snr', '29', '29 dB'], ['snr', '30', 'clean'], ['snr', '-15', '-15 dB'],
+    ['echo', '0.25', '0.25'], ['echo', '0.8', '0.80'],
+    ['clip', '0.5', '0.50'], ['clip', '1', '1.00'], ['clip', '0', 'off'],
+    ['offset', '700', '700 samples'], ['offset', '8000', '8000 samples'],
+    ['damage', '3', '3 of 8 repairable bytes'], ['damage', '0', '0 of 8 repairable bytes']
+  ]) {
+    $(id).value = value;
+    $(id).fire('input');
+    eq($(id).getAttribute('aria-valuetext'), expected, `${id} at ${value}: accessible value text follows the slider`);
+    eq($(`${id}Out`).textContent, expected, `${id} at ${value}: visible readout matches the accessible value`);
+  }
+
+  $('applyPreset').fire('click');
+  truthy($('telemetry').textContent.includes('DECODE: SUCCESS'), 'burst preset decodes after the sliders were exercised');
+  const lockAt = $('telemetry').textContent.match(/^frame-start lock: sample (\d+)$/m);
+  truthy(lockAt, 'telemetry reports the frame start');
+  eq($('scope').getAttribute('aria-label'), `Oscilloscope: acoustic waveform of the current frame, preamble locked at sample ${lockAt[1]}`, 'oscilloscope description names the lock it draws');
+  const audible = `${engine.BANDS.audible.minHz} to ${engine.BANDS.audible.maxHz} Hz`;
+  const ultrasonic = `${engine.BANDS.ultrasonic.minHz} to ${engine.BANDS.ultrasonic.maxHz} Hz`;
+  eq($('spectrogram').getAttribute('aria-label'), `Spectrogram: tone energy over time across the ${audible} band`, 'spectrogram description names the audible band');
+  eq($('spectroCaption').textContent, `${audible} · preamble chirp and FSK symbols`, 'spectrogram caption shows the same band');
+  eq($('bandRange').textContent, `Tones from ${audible}`, 'tone range under the band picker names the audible band');
+  eq($('energy').getAttribute('aria-label'), 'Goertzel tone energy: detector output at each carrier frequency for the first data symbol', 'tone-energy description names the measurement');
+
+  $('band').value = 'ultrasonic';
+  $('band').fire('change');
+  eq($('spectrogram').getAttribute('aria-label'), `Spectrogram: tone energy over time across the ${ultrasonic} band`, 'spectrogram description follows the acoustic band');
+  eq($('spectroCaption').textContent, `${ultrasonic} · preamble chirp and FSK symbols`, 'spectrogram caption follows the acoustic band');
+  eq($('bandRange').textContent, `Tones from ${ultrasonic}`, 'tone range under the band picker follows the acoustic band');
+  $('band').value = 'audible';
+  $('band').fire('change');
+
+  $('preset').value = 'unrecoverable-jamming-limit';
+  $('applyPreset').fire('click');
+  const preset = engine.PRESETS['unrecoverable-jamming-limit'];
+  const jammedTx = engine.modulate(engine.utf8Encode('first message'), preset);
+  const jammed = engine.demodulate(engine.impairSignal(engine.damageFrame(jammedTx, 0, 0xC0DE2026).samples, {
+    snr: preset.snr, echo: preset.echo, clip: preset.clip, offset: preset.offset, seed: 0xC0DE2026
+  }), preset);
+  const lines = $('telemetry').textContent.split('\n');
+  falsey(jammed.ok, 'jamming case fails in the engine as well');
+  eq(lines[0], 'DECODE: HONEST FAILURE', 'jamming case reports failure');
+  truthy(lines.includes(`error: ${jammed.error}`), 'telemetry names the engine error');
+  truthy(Number.isFinite(jammed.snrDb), 'the failed decode still measured residual noise');
+  truthy(lines.includes(`residual-noise SNR estimate: ${jammed.snrDb.toFixed(2)} dB`), 'failure telemetry labels the residual-noise estimate correctly');
+  const margin = lines.find(line => line.startsWith('tone-margin estimate: '));
+  if (Number.isFinite(jammed.toneMarginDb)) eq(margin, `tone-margin estimate: ${jammed.toneMarginDb.toFixed(2)} dB`, 'tone margin is printed under its own name');
+  else eq(margin, undefined, 'no tone margin is invented when the decoder measured none');
+  if (jammed.snrDb.toFixed(2) !== jammed.toneMarginDb.toFixed(2)) {
+    falsey(lines.includes(`tone-margin estimate: ${jammed.snrDb.toFixed(2)} dB`), 'the residual-noise value is no longer printed as tone margin');
+  }
+  const candidate = 'frame-start candidate: sample ';
+  const candidateAt = lines.find(line => line.startsWith(candidate));
+  truthy(candidateAt, 'failure telemetry names a frame-start candidate');
+  eq($('scope').getAttribute('aria-label'), `Oscilloscope: acoustic waveform of the current frame, frame-start candidate at sample ${candidateAt.slice(candidate.length)}`, 'oscilloscope calls an unlocked frame start a candidate');
+
+  $('message').value = '';
+  $('synthesize').fire('click');
+  eq($('scope').getAttribute('aria-label'), 'Oscilloscope: no frame on screen', 'oscilloscope says when no frame is drawn');
+  eq($('spectrogram').getAttribute('aria-label'), 'Spectrogram: no frame on screen', 'spectrogram says when no frame is drawn');
+  eq($('energy').getAttribute('aria-label'), 'Goertzel tone energy: no frame on screen', 'tone-energy chart says when no frame is drawn');
+  eq($('spectroCaption').textContent, '', 'frequency caption leaves with the frame');
+  $('message').value = 'first message';
+  $('synthesize').fire('click');
+  truthy($('spectroCaption').textContent.startsWith(`${engine.BANDS.audible.minHz} to `), 'frequency caption returns with a valid frame');
+
+  $('ecc').value = '32';
+  $('ecc').fire('change');
+  $('damage').value = '6';
+  $('damage').fire('input');
+  eq($('damage').getAttribute('aria-valuetext'), '6 of 16 repairable bytes', 'damage value text names the new repair limit');
 });

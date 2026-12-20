@@ -1,12 +1,15 @@
 const CACHE_PREFIX = 'chirpwire-';
-const CACHE_NAME = `${CACHE_PREFIX}offline-v2`;
+const CACHE_NAME = `${CACHE_PREFIX}offline-v3`;
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './src/app.js',
   './src/chirpwire_engine.js',
-  './manifest.webmanifest'
+  './manifest.webmanifest',
+  './favicon.ico',
+  './icon.svg',
+  './icon-192.png'
 ];
 
 self.addEventListener('install', event => {

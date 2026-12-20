@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#07111f">
   <title>ChirpWire: Acoustic Data-over-Sound Studio</title>
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -107,10 +110,10 @@
         </div>
         <div class="file-drop">
           <input id="wavFile" type="file" accept=".wav,audio/wav">
-          <span>Decode an external ChirpWire WAV file</span>
+          <label class="wav-file-label" for="wavFile">Decode an external ChirpWire WAV file</label>
         </div>
         <pre id="telemetry" class="telemetry">No frame decoded yet.</pre>
-        <div id="byteMap" class="byte-map" aria-label="Reed-Solomon repaired byte positions"></div>
+        <div id="byteMap" class="byte-map" role="img" aria-label="Reed-Solomon repaired byte positions"></div>
       </article>
 
       <article class="panel visual">

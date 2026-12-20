@@ -335,6 +335,46 @@ test('browser studio exposes curated presets and offline shell files', () => {
   countAssertion(() => JSON.parse(readFileSync(join(projectRoot, 'manifest.webmanifest'), 'utf8')));
 });
 
+test('favicon assets and accessible receive markup regress cleanly', () => {
+  const index = readFileSync(join(projectRoot, 'index.html'), 'utf8');
+  const head = index.slice(index.indexOf('<head>'), index.indexOf('</head>'));
+  truthy(/<link\s+rel="icon"\s+href="favicon\.ico"\s+sizes="any">/.test(head), 'legacy favicon is linked locally');
+  truthy(/<link\s+rel="icon"\s+href="icon\.svg"\s+type="image\/svg\+xml">/.test(head), 'SVG favicon is linked locally');
+  truthy(/<link\s+rel="apple-touch-icon"\s+href="icon-192\.png">/.test(head), 'PNG touch icon is linked locally');
+
+  const ico = readFileSync(join(projectRoot, 'favicon.ico'));
+  eq(ico.readUInt16LE(0), 0, 'ICO reserved header');
+  eq(ico.readUInt16LE(2), 1, 'ICO image type');
+  eq(ico.readUInt16LE(4), 1, 'ICO image count');
+  eq(ico[6], 64, 'ICO width');
+  eq(ico[7], 64, 'ICO height');
+
+  const png = readFileSync(join(projectRoot, 'icon-192.png'));
+  eq(png[0], 0x89, 'PNG signature byte');
+  eq(png.slice(1, 4).toString('latin1'), 'PNG', 'PNG signature text');
+  eq(png.readUInt32BE(16), 192, 'PNG icon width');
+  eq(png.readUInt32BE(20), 192, 'PNG icon height');
+
+  const svg = readFileSync(join(projectRoot, 'icon.svg'), 'utf8');
+  truthy(svg.includes('viewBox="0 0 64 64"'), 'SVG icon has its deterministic viewBox');
+  truthy(svg.includes('#41e8ff'), 'SVG icon uses the ChirpWire waveform color');
+
+  const manifest = JSON.parse(readFileSync(join(projectRoot, 'manifest.webmanifest'), 'utf8'));
+  deepEq(manifest.icons.map(icon => icon.src), ['icon-192.png', 'icon.svg'], 'manifest uses only local icons');
+  deepEq(manifest.icons.map(icon => icon.type), ['image/png', 'image/svg+xml'], 'manifest icon MIME types');
+
+  const inputTags = index.match(/<input\b[^>]*\bid="wavFile"[^>]*>/g) || [];
+  eq(inputTags.length, 1, 'exactly one WAV file input');
+  const labels = [...index.matchAll(/<label\b[^>]*\bfor="wavFile"[^>]*>([\s\S]*?)<\/label>/g)];
+  eq(labels.length, 1, 'exactly one explicit label is associated with the WAV file input');
+  truthy(labels[0][1].includes('Decode an external ChirpWire WAV file'), 'visible file-input instructions are the programmatic label');
+
+  const byteMapTags = index.match(/<div\b[^>]*\bid="byteMap"[^>]*>/g) || [];
+  eq(byteMapTags.length, 1, 'exactly one byte map element');
+  truthy(/\brole="img"/.test(byteMapTags[0]), 'byte map has a role that permits its accessible name');
+  truthy(/\baria-label="Reed-Solomon repaired byte positions"/.test(byteMapTags[0]), 'byte map keeps its accessible description');
+});
+
 /* Synthesize a frame directly at another rate, the way a phone's own converter would capture it.
    Nothing here uses the engine's resampler, so an inverted or drifting ratio cannot cancel out. */
 function synthesizeAt(tx, rate, leadSeconds) {
@@ -553,9 +593,20 @@ test('service worker only reads, writes and deletes its own caches', async () =>
   stores.get('braillecraft-v3').set('shared', 'sibling copy');
   await fire('install');
   const current = [...stores.keys()].find(key => key.startsWith('chirpwire-') && key !== 'chirpwire-offline-v1');
-  eq(current, 'chirpwire-offline-v2', 'cache name is bumped');
+  eq(current, 'chirpwire-offline-v3', 'cache name is bumped');
+  deepEq([...stores.get(current).keys()].sort(), [
+    './',
+    './favicon.ico',
+    './icon-192.png',
+    './icon.svg',
+    './index.html',
+    './manifest.webmanifest',
+    './src/app.js',
+    './src/chirpwire_engine.js',
+    './styles.css'
+  ].sort(), 'offline shell precaches the exact app and icon asset list');
   await fire('activate');
-  deepEq([...stores.keys()].sort(), ['braillecraft-v3', 'chirpwire-offline-v2', 'my-chirpwire-notes'], 'only the old ChirpWire cache is deleted');
+  deepEq([...stores.keys()].sort(), ['braillecraft-v3', 'chirpwire-offline-v3', 'my-chirpwire-notes'], 'only the old ChirpWire cache is deleted');
   deepEq(navigated, ['page'], 'open pages reload once after an upgrade');
   await fire('activate');
   eq(navigated.length, 1, 'no reload when there was nothing to upgrade');

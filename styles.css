@@ -263,6 +263,11 @@ input[type="range"] {
   background: rgba(4, 12, 23, 0.42);
 }
 
+.wav-file-label {
+  font-size: 1rem;
+  font-weight: 400;
+}
+
 .telemetry {
   min-height: 194px;
   white-space: pre-wrap;
